@@ -90,10 +90,9 @@ void Scripting::Initialize()
             luaVm,
             [this, original](sol::variadic_args aVariadicArgs, sol::this_environment aThisEnv) -> sol::variadic_results
             {
-                const sol::environment cEnv = aThisEnv;
-                const auto logger = cEnv["__logger"].get<std::shared_ptr<spdlog::logger>>();
                 if (!m_sandbox.GetImGuiAvailable())
                 {
+                    const auto logger = Scripting::GetLogger(aThisEnv);
                     logger->error("Tried to call ImGui from invalid event!");
                     throw "Tried to call ImGui from invalid event!";
                 }
@@ -374,17 +373,17 @@ void Scripting::PostInitializeScripting()
 
     globals["Override"] = [this](const std::string& acTypeName, const std::string& acFullName, sol::protected_function aFunction, sol::this_environment aThisEnv) -> void
     {
-        m_override.Override(acTypeName, acFullName, aFunction, aThisEnv, true);
+        m_override.Override(acTypeName, acFullName, aFunction, aThisEnv ? static_cast<sol::environment&>(aThisEnv) : sol::environment{}, true);
     };
 
     globals["ObserveBefore"] = [this](const std::string& acTypeName, const std::string& acFullName, sol::protected_function aFunction, sol::this_environment aThisEnv) -> void
     {
-        m_override.Override(acTypeName, acFullName, aFunction, aThisEnv, false, false);
+        m_override.Override(acTypeName, acFullName, aFunction, aThisEnv ? static_cast<sol::environment&>(aThisEnv) : sol::environment{}, false, false);
     };
 
     globals["ObserveAfter"] = [this](const std::string& acTypeName, const std::string& acFullName, sol::protected_function aFunction, sol::this_environment aThisEnv) -> void
     {
-        m_override.Override(acTypeName, acFullName, aFunction, aThisEnv, false, true);
+        m_override.Override(acTypeName, acFullName, aFunction, aThisEnv ? static_cast<sol::environment&>(aThisEnv) : sol::environment{}, false, true);
     };
 
     globals["Observe"] = globals["ObserveBefore"];
@@ -398,13 +397,13 @@ void Scripting::PostInitializeScripting()
         [this](const sol::object& aSpec, sol::this_state aState, sol::this_environment aEnv) -> sol::object
         {
             auto locledState = m_lua.Lock();
-            return {aState, sol::in_place, NativeProxy(m_lua.AsRef(), aEnv, aSpec)};
+            return {aState, sol::in_place, NativeProxy(m_lua.AsRef(), aEnv ? static_cast<sol::environment&>(aEnv) : sol::environment{}, aSpec)};
         },
         [this](const std::string& aInterface, const sol::object& aSpec, sol::this_state aState,
                sol::this_environment aEnv) -> sol::object
         {
             auto locledState = m_lua.Lock();
-            return {aState, sol::in_place, NativeProxy(m_lua.AsRef(), aEnv, aInterface, aSpec)};
+            return {aState, sol::in_place, NativeProxy(m_lua.AsRef(), aEnv ? static_cast<sol::environment&>(aEnv) : sol::environment{}, aInterface, aSpec)};
         });
 
     globals["NewObject"] = [this](const std::string& acName, sol::this_environment aEnv) -> sol::object
@@ -414,8 +413,7 @@ void Scripting::PostInitializeScripting()
 
         if (!pType)
         {
-            const sol::environment cEnv = aEnv;
-            const auto logger = cEnv["__logger"].get<std::shared_ptr<spdlog::logger>>();
+            const auto logger = Scripting::GetLogger(aEnv);
             logger->info("Type '{}' not found.", acName);
             return sol::nil;
         }
@@ -449,7 +447,7 @@ void Scripting::PostInitializeScripting()
     {
         auto* pRtti = RED4ext::CRTTISystem::Get();
         auto* pType = pRtti->GetClass(RED4ext::FNV1a64(acName.c_str()));
-        if (!pType || pType->GetType() == RED4ext::ERTTIType::Simple)
+        if (!pType || pType->GetType() == RED4ext::rtti::ERTTIType::Simple)
             return Type::Descriptor();
 
         const ClassType type(m_lua.AsRef(), pType);
@@ -462,13 +460,12 @@ void Scripting::PostInitializeScripting()
 
         uint32_t count = 0;
         pRtti->types.for_each(
-            [&count](RED4ext::CName name, RED4ext::CBaseRTTIType*&)
+            [&count](RED4ext::CName name, RED4ext::rtti::IType*&)
             {
                 Log::Info(name.ToString());
                 count++;
             });
-        const sol::environment cEnv = aThisEnv;
-        const auto logger = cEnv["__logger"].get<std::shared_ptr<spdlog::logger>>();
+        const auto logger = Scripting::GetLogger(aThisEnv);
         logger->info("Dumped {} types", count);
     };
 
@@ -503,18 +500,28 @@ void Scripting::PostInitializeTweakDB()
     auto& luaVm = lua.Get();
     auto& globals = m_sandbox.GetGlobals();
 
-    luaVm.new_usertype<TweakDB>(
-        "__TweakDB", sol::meta_function::construct, sol::no_constructor, "DebugStats", &TweakDB::DebugStats, "GetRecords", &TweakDB::GetRecords, "GetRecord",
-        overload(&TweakDB::GetRecordByName, &TweakDB::GetRecord), "Query", overload(&TweakDB::QueryByName, &TweakDB::Query), "GetFlat",
-        overload(&TweakDB::GetFlatByName, &TweakDB::GetFlat), "SetFlats", overload(&TweakDB::SetFlatsByName, &TweakDB::SetFlats), "SetFlat",
-        overload(&TweakDB::SetTypedFlat, &TweakDB::SetTypedFlatByName, &TweakDB::SetFlatByNameAutoUpdate, &TweakDB::SetFlatAutoUpdate), "SetFlatNoUpdate",
-        overload(&TweakDB::SetFlatByName, &TweakDB::SetFlat), "Update", overload(&TweakDB::UpdateRecordByName, &TweakDB::UpdateRecordByID, &TweakDB::UpdateRecord), "CreateRecord",
-        overload(&TweakDB::CreateRecordToID, &TweakDB::CreateRecord), "CloneRecord", overload(&TweakDB::CloneRecordByName, &TweakDB::CloneRecordToID, &TweakDB::CloneRecord),
-        "DeleteRecord", overload(&TweakDB::DeleteRecordByID, &TweakDB::DeleteRecord));
+    // The game reloads TweakDB when it applies mod.io mods, so this can be called more than once.
+    if (luaVm["__TweakDB"] == sol::nil)
+    {
+        luaVm.new_usertype<TweakDB>(
+            "__TweakDB", sol::meta_function::construct, sol::no_constructor, "DebugStats", &TweakDB::DebugStats, "GetRecords", &TweakDB::GetRecords, "GetRecord",
+            overload(&TweakDB::GetRecordByName, &TweakDB::GetRecord), "Query", overload(&TweakDB::QueryByName, &TweakDB::Query), "GetFlat",
+            overload(&TweakDB::GetFlatByName, &TweakDB::GetFlat), "SetFlats", overload(&TweakDB::SetFlatsByName, &TweakDB::SetFlats), "SetFlat",
+            overload(&TweakDB::SetTypedFlat, &TweakDB::SetTypedFlatByName, &TweakDB::SetFlatByNameAutoUpdate, &TweakDB::SetFlatAutoUpdate), "SetFlatNoUpdate",
+            overload(&TweakDB::SetFlatByName, &TweakDB::SetFlat), "Update", overload(&TweakDB::UpdateRecordByName, &TweakDB::UpdateRecordByID, &TweakDB::UpdateRecord), "CreateRecord",
+            overload(&TweakDB::CreateRecordToID, &TweakDB::CreateRecord), "CloneRecord", overload(&TweakDB::CloneRecordByName, &TweakDB::CloneRecordToID, &TweakDB::CloneRecord),
+            "DeleteRecord", overload(&TweakDB::DeleteRecordByID, &TweakDB::DeleteRecord));
 
-    globals["TweakDB"] = TweakDB(m_lua.AsRef());
+        globals["TweakDB"] = TweakDB(m_lua.AsRef());
 
-    m_sandbox.PostInitializeTweakDB();
+        m_sandbox.PostInitializeTweakDB();
+    }
+    else
+    {
+        // Offsets collected from the previous flat buffer are no longer valid. Also don't register
+        // the usertype again, mods may still hold an instance of the one that would be destroyed.
+        TweakDB::Reset();
+    }
 
     // Due to how TweakDB modifications are implemented in CET, some REDengine functions may attempt to allocate
     // new data in the buffer. But these functions don't resize the buffer, so they can get out of bounds and crash.
@@ -587,8 +594,13 @@ void Scripting::TriggerOnInit() const
     m_store.TriggerOnInit();
 }
 
-void Scripting::TriggerOnUpdate(float aDeltaTime) const
+void Scripting::TriggerOnUpdate(float aDeltaTime)
 {
+    {
+        auto lockedState = GetLockedState();
+        m_override.ApplyPendingOverrides();
+    }
+
     m_store.TriggerOnUpdate(aDeltaTime);
 }
 
@@ -691,8 +703,7 @@ sol::object Scripting::Index(const std::string& acName, sol::this_state aState, 
         }
         else
         {
-            const sol::environment cEnv = aEnv;
-            auto logger = cEnv["__logger"].get<std::shared_ptr<spdlog::logger>>();
+            auto logger = Scripting::GetLogger(aEnv);
             logger->error("Error: {}", errorMessage);
         }
 
@@ -717,8 +728,7 @@ sol::object Scripting::GetSingletonHandle(const std::string& acName, sol::this_e
     auto* pType = pRtti->GetClass(RED4ext::FNV1a64(acName.c_str()));
     if (!pType)
     {
-        const sol::environment cEnv = aThisEnv;
-        const auto logger = cEnv["__logger"].get<std::shared_ptr<spdlog::logger>>();
+        const auto logger = Scripting::GetLogger(aThisEnv);
         logger->info("Type '{}' not found.", acName);
         return sol::nil;
     }
@@ -727,13 +737,33 @@ sol::object Scripting::GetSingletonHandle(const std::string& acName, sol::this_e
     return make_object(luaState, result.first->second);
 }
 
-size_t Scripting::Size(RED4ext::CBaseRTTIType* apRttiType)
+std::shared_ptr<spdlog::logger> Scripting::GetLogger(const sol::this_environment& acThisEnv)
+{
+    // After a tail call or pcall(f, ...) the frame sol reads may not be the mod's own, so its environment has no logger.
+    if (acThisEnv)
+        return GetLogger(static_cast<const sol::environment&>(acThisEnv));
+
+    return spdlog::get("scripting");
+}
+
+std::shared_ptr<spdlog::logger> Scripting::GetLogger(const sol::environment& acEnv)
+{
+    if (acEnv.valid())
+    {
+        if (const auto logger = acEnv["__logger"].get<sol::optional<std::shared_ptr<spdlog::logger>>>(); logger && *logger)
+            return *logger;
+    }
+
+    return spdlog::get("scripting");
+}
+
+size_t Scripting::Size(RED4ext::rtti::IType* apRttiType)
 {
     if (apRttiType == s_stringType)
         return sizeof(RED4ext::CString);
-    if (apRttiType->GetType() == RED4ext::ERTTIType::Handle)
+    if (apRttiType->GetType() == RED4ext::rtti::ERTTIType::Handle)
         return sizeof(RED4ext::Handle<RED4ext::IScriptable>);
-    if (apRttiType->GetType() == RED4ext::ERTTIType::WeakHandle)
+    if (apRttiType->GetType() == RED4ext::rtti::ERTTIType::WeakHandle)
         return sizeof(RED4ext::WeakHandle<RED4ext::IScriptable>);
 
     return Converter::Size(apRttiType);
@@ -749,7 +779,7 @@ sol::object Scripting::ToLua(LockedState& aState, RED4ext::CStackType& aResult)
         return sol::nil;
     if (pType == s_stringType)
         return make_object(state, std::string(static_cast<RED4ext::CString*>(aResult.value)->c_str()));
-    if (pType->GetType() == RED4ext::ERTTIType::Handle)
+    if (pType->GetType() == RED4ext::rtti::ERTTIType::Handle)
     {
         if (aResult.value == nullptr)
             return sol::nil;
@@ -758,13 +788,13 @@ sol::object Scripting::ToLua(LockedState& aState, RED4ext::CStackType& aResult)
         if (handle)
             return make_object(state, StrongReference(aState, handle, static_cast<RED4ext::CRTTIHandleType*>(pType)));
     }
-    else if (pType->GetType() == RED4ext::ERTTIType::WeakHandle)
+    else if (pType->GetType() == RED4ext::rtti::ERTTIType::WeakHandle)
     {
         const auto handle = *static_cast<RED4ext::WeakHandle<RED4ext::IScriptable>*>(aResult.value);
         if (!handle.Expired())
             return make_object(state, WeakReference(aState, handle, static_cast<RED4ext::CRTTIWeakHandleType*>(pType)));
     }
-    else if (pType->GetType() == RED4ext::ERTTIType::Array)
+    else if (pType->GetType() == RED4ext::rtti::ERTTIType::Array)
     {
         const auto* pArrayType = static_cast<RED4ext::CRTTIArrayType*>(pType);
         const uint32_t cLength = pArrayType->GetLength(aResult.value);
@@ -780,13 +810,13 @@ sol::object Scripting::ToLua(LockedState& aState, RED4ext::CStackType& aResult)
 
         return result;
     }
-    else if (pType->GetType() == RED4ext::ERTTIType::ResourceAsyncReference)
+    else if (pType->GetType() == RED4ext::rtti::ERTTIType::ResourceAsyncReference)
     {
         auto* pInstance = static_cast<RED4ext::ResourceAsyncReference<void>*>(aResult.value);
         if (pInstance)
             return make_object(state, ResourceAsyncReference(aState, aResult.type, pInstance));
     }
-    else if (pType->GetType() == RED4ext::ERTTIType::ScriptReference)
+    else if (pType->GetType() == RED4ext::rtti::ERTTIType::ScriptReference)
     {
         const auto* pInstance = static_cast<RED4ext::ScriptRef<void>*>(aResult.value);
         RED4ext::CStackType innerStack;
@@ -804,7 +834,7 @@ sol::object Scripting::ToLua(LockedState& aState, RED4ext::CStackType& aResult)
     return sol::nil;
 }
 
-RED4ext::CStackType Scripting::ToRED(sol::object aObject, RED4ext::CBaseRTTIType* apRttiType, TiltedPhoques::Allocator* apAllocator)
+RED4ext::CStackType Scripting::ToRED(sol::object aObject, RED4ext::rtti::IType* apRttiType, TiltedPhoques::Allocator* apAllocator)
 {
     RED4ext::CStackType result;
 
@@ -824,7 +854,7 @@ RED4ext::CStackType Scripting::ToRED(sol::object aObject, RED4ext::CBaseRTTIType
             }
             result.value = apAllocator->New<RED4ext::CString>(str.c_str());
         }
-        else if (apRttiType->GetType() == RED4ext::ERTTIType::Handle)
+        else if (apRttiType->GetType() == RED4ext::rtti::ERTTIType::Handle)
         {
             if (aObject.is<StrongReference>())
             {
@@ -849,7 +879,7 @@ RED4ext::CStackType Scripting::ToRED(sol::object aObject, RED4ext::CBaseRTTIType
                 result.value = apAllocator->New<RED4ext::Handle<RED4ext::IScriptable>>();
             }
         }
-        else if (apRttiType->GetType() == RED4ext::ERTTIType::WeakHandle)
+        else if (apRttiType->GetType() == RED4ext::rtti::ERTTIType::WeakHandle)
         {
             if (aObject.is<WeakReference>())
             {
@@ -874,7 +904,7 @@ RED4ext::CStackType Scripting::ToRED(sol::object aObject, RED4ext::CBaseRTTIType
                 result.value = apAllocator->New<RED4ext::WeakHandle<RED4ext::IScriptable>>();
             }
         }
-        else if (apRttiType->GetType() == RED4ext::ERTTIType::Array)
+        else if (apRttiType->GetType() == RED4ext::rtti::ERTTIType::Array)
         {
             if (!hasData || aObject.get_type() == sol::type::table)
             {
@@ -915,7 +945,7 @@ RED4ext::CStackType Scripting::ToRED(sol::object aObject, RED4ext::CBaseRTTIType
                 result.value = pMemory;
             }
         }
-        else if (apRttiType->GetType() == RED4ext::ERTTIType::ScriptReference)
+        else if (apRttiType->GetType() == RED4ext::rtti::ERTTIType::ScriptReference)
         {
             if (hasData)
             {
@@ -932,7 +962,7 @@ RED4ext::CStackType Scripting::ToRED(sol::object aObject, RED4ext::CBaseRTTIType
                 }
             }
         }
-        else if (apRttiType->GetType() == RED4ext::ERTTIType::ResourceAsyncReference || apRttiType == s_resRefType)
+        else if (apRttiType->GetType() == RED4ext::rtti::ERTTIType::ResourceAsyncReference || apRttiType == s_resRefType)
         {
             if (hasData)
             {
@@ -1010,7 +1040,7 @@ void Scripting::DestructRED(const RED4ext::CStackType& aStackType, bool aOwned)
     if (!aStackType.value)
         return;
 
-    if (aStackType.type->GetType() == RED4ext::ERTTIType::ScriptReference)
+    if (aStackType.type->GetType() == RED4ext::rtti::ERTTIType::ScriptReference)
     {
         auto pRef = reinterpret_cast<RED4ext::ScriptRef<void>*>(aStackType.value);
         DestructRED({pRef->innerType, pRef->ref}, aOwned);
@@ -1025,7 +1055,7 @@ void Scripting::DestructRED(const RED4ext::CStackType& aStackType, bool aOwned)
     }
 }
 
-bool Scripting::IsConvertedByCopying(RED4ext::CBaseRTTIType* aType)
+bool Scripting::IsConvertedByCopying(RED4ext::rtti::IType* aType)
 {
     if (aType == s_stringType)
     {
@@ -1034,9 +1064,9 @@ bool Scripting::IsConvertedByCopying(RED4ext::CBaseRTTIType* aType)
 
     switch (aType->GetType())
     {
-    case RED4ext::ERTTIType::Array:
-    case RED4ext::ERTTIType::Handle:
-    case RED4ext::ERTTIType::WeakHandle:
+    case RED4ext::rtti::ERTTIType::Array:
+    case RED4ext::rtti::ERTTIType::Handle:
+    case RED4ext::rtti::ERTTIType::WeakHandle:
         return true;
     }
 

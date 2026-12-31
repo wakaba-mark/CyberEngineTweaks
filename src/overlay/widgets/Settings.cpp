@@ -12,6 +12,7 @@ Settings::Settings(Options& aOptions, LuaVM& aVm)
     , m_vm(aVm)
 {
     Load();
+    m_constructed = true;
 }
 
 WidgetResult Settings::OnPopup()
@@ -73,6 +74,20 @@ void Settings::OnUpdate()
             }
             ImGui::TreePop();
         }
+        if (ImGui::CollapsingHeader(Text::SettingsPage::Font, ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            ImGui::TreePush("##FONT");
+            if (ImGui::BeginTable("##SETTINGS_FONT", 2, ImGuiTableFlags_Sortable | ImGuiTableFlags_SizingStretchSame, ImVec2(-ImGui::GetStyle().IndentSpacing, 0)))
+            {
+                const auto& fontSettings = m_options.Font;
+                UpdateAndDrawSetting(
+                    Text::SettingsPage::Language, Text::SettingsPage::LanguageTooltip, m_font.Language, fontSettings.Language,
+                    FontSettings::GetSupportedLanguages());
+
+                ImGui::EndTable();
+            }
+            ImGui::TreePop();
+        }
         if (ImGui::CollapsingHeader(Text::SettingsPage::Development, ImGuiTreeNodeFlags_DefaultOpen))
         {
             ImGui::TreePush("##DEV");
@@ -89,6 +104,15 @@ void Settings::OnUpdate()
                     Text::SettingsPage::DumpGameOptions, Text::SettingsPage::DumpGameOptionsTooltip, m_developer.DumpGameOptions, developerSettings.DumpGameOptions);
                 UpdateAndDrawSetting(
                     Text::SettingsPage::EnableJIT, Text::SettingsPage::EnableJITTooltip, m_developer.EnableJIT, developerSettings.EnableJIT);
+                UpdateAndDrawSetting(
+                    Text::SettingsPage::EnableWindowDocking, Text::SettingsPage::EnableWindowDockingTooltip, m_developer.EnableWindowDocking,
+                    developerSettings.EnableWindowDocking);
+                UpdateAndDrawSetting(
+                    Text::SettingsPage::EnableScreenDocking, Text::SettingsPage::EnableScreenDockingTooltip, m_developer.EnableScreenDocking,
+                    developerSettings.EnableScreenDocking, !m_developer.EnableWindowDocking);
+                UpdateAndDrawSetting(
+                    Text::SettingsPage::DockOnlyWhileHoldingShift, Text::SettingsPage::DockOnlyWhileHoldingShiftTooltip, m_developer.DockOnlyWithShift,
+                    developerSettings.DockOnlyWithShift, !m_developer.EnableWindowDocking);
 
                 ImGui::EndTable();
             }
@@ -112,35 +136,55 @@ void Settings::OnUpdate()
 
 void Settings::Load()
 {
+    const auto previousFont = m_options.Font;
+
     m_options.Load();
 
     m_patches = m_options.Patches;
+    m_font = m_options.Font;
     m_developer = m_options.Developer;
+
+    if (m_constructed && m_options.Font != previousFont && CET::Get().GetD3D12().IsInitialized())
+        CET::Get().GetD3D12().RequestFontReload();
 }
 
 void Settings::Save() const
 {
+    const bool fontChanged = m_options.Font != m_font;
+
     m_options.Patches = m_patches;
+    m_options.Font = m_font;
     m_options.Developer = m_developer;
 
     m_options.Save();
+
+    if (fontChanged)
+        CET::Get().GetD3D12().RequestFontReload();
 }
 
 void Settings::ResetToDefaults()
 {
+    const auto previousFont = m_options.Font;
+
     m_options.ResetToDefaults();
 
     m_patches = m_options.Patches;
+    m_font = m_options.Font;
     m_developer = m_options.Developer;
+
+    if (m_options.Font != previousFont)
+        CET::Get().GetD3D12().RequestFontReload();
 }
 
-void Settings::UpdateAndDrawSetting(const std::string& acLabel, const std::string& acTooltip, bool& aCurrent, const bool& acSaved)
+namespace
+{
+template <typename TDrawControl> bool DrawSettingRow(const std::string& acLabel, const std::string& acTooltip, const bool acModified, TDrawControl&& aDrawControl)
 {
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
 
     ImVec4 curTextColor = ImGui::GetStyleColorVec4(ImGuiCol_Text);
-    if (aCurrent != acSaved)
+    if (acModified)
         curTextColor = ImVec4(1.0f, 1.0f, 0.0f, 1.0f);
 
     ImGui::AlignTextToFramePadding();
@@ -156,12 +200,55 @@ void Settings::UpdateAndDrawSetting(const std::string& acLabel, const std::strin
 
     ImGui::TableNextColumn();
 
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight()) / 2);
-    ImGui::Checkbox(("##" + acLabel).c_str(), &aCurrent);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    aDrawControl();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !acTooltip.empty())
         ImGui::SetTooltip("%s", acTooltip.c_str());
 
     ImGui::PopStyleColor();
 
-    m_madeChanges |= aCurrent != acSaved;
+    return acModified;
+}
+} // namespace
+
+void Settings::UpdateAndDrawSetting(const std::string& acLabel, const std::string& acTooltip, bool& aCurrent, const bool& acSaved, const bool aDisabled)
+{
+    ImGui::BeginDisabled(aDisabled);
+
+    const bool modified = aCurrent != acSaved;
+    m_madeChanges |= DrawSettingRow(
+        acLabel, acTooltip, modified,
+        [&]
+        {
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight()) / 2);
+            ImGui::Checkbox(("##" + acLabel).c_str(), &aCurrent);
+        });
+
+    ImGui::EndDisabled();
+}
+
+void Settings::UpdateAndDrawSetting(
+    const std::string& acLabel, const std::string& acTooltip, std::string& aCurrent, const std::string& acSaved, std::span<const FontLanguageInfo> acOptions)
+{
+    const bool modified = aCurrent != acSaved;
+    const auto* pSelected = FontSettings::FindLanguage(aCurrent);
+    const std::string preview = pSelected ? std::string(pSelected->Label) : aCurrent;
+
+    m_madeChanges |= DrawSettingRow(
+        acLabel, acTooltip, modified,
+        [&]
+        {
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::BeginCombo(("##" + acLabel).c_str(), preview.c_str()))
+            {
+                for (const auto& option : acOptions)
+                {
+                    const bool isSelected = aCurrent == option.Key;
+                    if (ImGui::Selectable(option.Label.data(), isSelected))
+                        aCurrent = option.Key;
+                    if (isSelected)
+                        ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+            }
+        });
 }

@@ -2,6 +2,8 @@
 
 #include "Overlay.h"
 
+#include "config/CETVersion.h"
+
 #include <CET.h>
 
 #include <d3d12/D3D12.h>
@@ -61,7 +63,8 @@ void Overlay::Update()
     if (!m_initialized)
         return;
 
-    ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
+    if (m_options.Developer.EnableWindowDocking && m_options.Developer.EnableScreenDocking)
+        ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
     
     if (m_toggled)
     {
@@ -218,13 +221,7 @@ void Overlay::Update()
     if (!m_enabled)
         return;
 
-    const auto [width, height] = CET::Get().GetD3D12().GetResolution();
-    const auto heightLimit = 2 * ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().WindowPadding.y;
-    ImGui::SetNextWindowPos({width * 0.25f, height * 0.05f}, ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints({width * 0.5f, heightLimit}, {FLT_MAX, heightLimit});
-    if (ImGui::Begin(Text::MainWindow))
-        DrawToolbar();
-    ImGui::End();
+    DrawToolbar();
 
     m_console.Draw();
     m_bindings.Draw();
@@ -260,65 +257,151 @@ Overlay::~Overlay()
 {
 }
 
+namespace
+{
+struct MenuBarLabel
+{
+    std::string Visible;
+    std::string Id;
+};
+
+MenuBarLabel ParseMenuBarLabel(const char* acLabel)
+{
+    const std::string_view full(acLabel);
+    const size_t idPos = full.find("###");
+    if (idPos == std::string_view::npos)
+        return {std::string(full), std::string(full)};
+
+    return {std::string(full.substr(0, idPos)), std::string(full.substr(idPos + 3))};
+}
+} // namespace
+
+bool MenuBarButton(const char* label)
+{
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (window->SkipItems)
+        return false;
+
+    ImGuiContext& g = *GImGui;
+    const ImGuiStyle& style = g.Style;
+    const auto parsedLabel = ParseMenuBarLabel(label);
+    const auto selectableLabel = std::format("##{}", parsedLabel.Id);
+
+    ImVec2 label_size = ImGui::CalcTextSize(parsedLabel.Visible.c_str(), nullptr, true);
+    ImVec2 pos = window->DC.CursorPos;
+
+    ImVec2 text_pos(
+        window->DC.CursorPos.x,
+        pos.y + window->DC.CurrLineTextBaseOffset
+    );
+
+    bool pressed = ImGui::Selectable(
+        selectableLabel.c_str(),
+        false,
+        ImGuiSelectableFlags_NoHoldingActiveID |
+        ImGuiSelectableFlags_NoSetKeyOwner |
+        ImGuiSelectableFlags_SelectOnClick,
+        ImVec2(label_size.x, label_size.y)
+    );
+
+    ImGui::RenderText(text_pos, parsedLabel.Visible.c_str());
+
+    window->DC.CursorPos.x += IM_TRUNC(style.ItemSpacing.x * (-1.0f + 0.5f));
+
+    return pressed;
+}
+
+bool MenuBarToggle(const char* label, bool toggled)
+{
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (window->SkipItems)
+        return false;
+
+    ImGuiContext& g = *GImGui;
+    const ImGuiStyle& style = g.Style;
+    const auto parsedLabel = ParseMenuBarLabel(label);
+    const auto selectableLabel = std::format("##{}", parsedLabel.Id);
+
+    ImVec2 label_size = ImGui::CalcTextSize(parsedLabel.Visible.c_str(), nullptr, true);
+    ImVec2 pos = window->DC.CursorPos;
+
+    ImVec2 text_pos(
+        window->DC.CursorPos.x,
+        pos.y + window->DC.CurrLineTextBaseOffset
+    );
+
+    bool pressed = ImGui::Selectable(
+        selectableLabel.c_str(),
+        toggled,                               // pass toggle state as 'selected'
+        ImGuiSelectableFlags_NoHoldingActiveID |
+        ImGuiSelectableFlags_NoSetKeyOwner |
+        ImGuiSelectableFlags_SelectOnClick,
+        ImVec2(label_size.x, label_size.y)
+    );
+
+    ImGui::RenderText(text_pos, parsedLabel.Visible.c_str());
+
+    window->DC.CursorPos.x += IM_TRUNC(style.ItemSpacing.x * (-1.0f + 0.5f));
+
+    return pressed;
+}
+
 void Overlay::DrawToolbar()
 {
-    const auto itemWidth = GetAlignedItemWidth(7);
     auto& persistentState = m_persistentState.Overlay;
 
-    ImGui::PushStyleColor(ImGuiCol_Button, persistentState.ConsoleToggled ? ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive) : ImGui::GetStyleColorVec4(ImGuiCol_Button));
-    if (ImGui::Button(Text::Console, ImVec2(itemWidth, 0)))
-        m_console.Toggle();
-    if (!m_toggled)
-        persistentState.ConsoleToggled = m_console.IsEnabled();
+    ImGui::PushStyleColor(ImGuiCol_MenuBarBg, ImVec4(0.2f, 0.2f, 0.15f, 0.4f));
+    if (ImGui::BeginMainMenuBar())
+    {
+        ImGui::Text("%s %s", Text::ProductName, CET_GIT_TAG);
+
+        ImGui::Separator();
+
+        if (MenuBarToggle(Text::Console, m_console.IsEnabled()))
+            m_console.Toggle();
+
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 5);
+
+        if (MenuBarToggle(Text::Bindings, m_bindings.IsEnabled()))
+            m_bindings.Toggle();
+
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 5);
+
+        if (MenuBarToggle(Text::Settings, m_settings.IsEnabled()))
+            m_settings.Toggle();
+
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 5);
+
+        if (MenuBarToggle(Text::TweakDBEditor, m_tweakDBEditor.IsEnabled()))
+            m_tweakDBEditor.Toggle();
+
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 5);
+
+        if (MenuBarToggle(Text::GameLog, m_gameLog.IsEnabled()))
+            m_gameLog.Toggle();
+
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 5);
+
+        if (MenuBarToggle(Text::ImGuiDebug, m_imguiDebug.IsEnabled()))
+            m_imguiDebug.Toggle();
+
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 5);
+
+        if (!m_toggled)
+        {
+            persistentState.ConsoleToggled = m_console.IsEnabled();
+            persistentState.BindingsToggled = m_bindings.IsEnabled();
+            persistentState.SettingsToggled = m_settings.IsEnabled();
+            persistentState.TweakDBEditorToggled = m_tweakDBEditor.IsEnabled();
+            persistentState.GameLogToggled = m_gameLog.IsEnabled();
+            persistentState.ImGuiDebugToggled = m_imguiDebug.IsEnabled();
+        }
+
+        if (MenuBarButton(Text::ReloadAllMods))
+            m_vm.ReloadAllMods();
+
+        ImGui::EndMainMenuBar();
+    }
+
     ImGui::PopStyleColor();
-
-    ImGui::SameLine();
-
-    ImGui::PushStyleColor(ImGuiCol_Button, persistentState.BindingsToggled ? ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive) : ImGui::GetStyleColorVec4(ImGuiCol_Button));
-    if (ImGui::Button(Text::Bindings, ImVec2(itemWidth, 0)))
-        m_bindings.Toggle();
-    if (!m_toggled)
-        persistentState.BindingsToggled = m_bindings.IsEnabled();
-    ImGui::PopStyleColor();
-
-    ImGui::SameLine();
-
-    ImGui::PushStyleColor(ImGuiCol_Button, persistentState.SettingsToggled ? ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive) : ImGui::GetStyleColorVec4(ImGuiCol_Button));
-    if (ImGui::Button(Text::Settings, ImVec2(itemWidth, 0)))
-        m_settings.Toggle();
-    if (!m_toggled)
-        persistentState.SettingsToggled = m_settings.IsEnabled();
-    ImGui::PopStyleColor();
-
-    ImGui::SameLine();
-
-    ImGui::PushStyleColor(ImGuiCol_Button, persistentState.TweakDBEditorToggled ? ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive) : ImGui::GetStyleColorVec4(ImGuiCol_Button));
-    if (ImGui::Button(Text::TweakDBEditor, ImVec2(itemWidth, 0)))
-        m_tweakDBEditor.Toggle();
-    if (!m_toggled)
-        persistentState.TweakDBEditorToggled = m_tweakDBEditor.IsEnabled();
-    ImGui::PopStyleColor();
-
-    ImGui::SameLine();
-
-    ImGui::PushStyleColor(ImGuiCol_Button, persistentState.GameLogToggled ? ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive) : ImGui::GetStyleColorVec4(ImGuiCol_Button));
-    if (ImGui::Button(Text::GameLog, ImVec2(itemWidth, 0)))
-        m_gameLog.Toggle();
-    if (!m_toggled)
-        persistentState.GameLogToggled = m_gameLog.IsEnabled();
-    ImGui::PopStyleColor();
-
-    ImGui::SameLine();
-
-    ImGui::PushStyleColor(ImGuiCol_Button, persistentState.ImGuiDebugToggled ? ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive) : ImGui::GetStyleColorVec4(ImGuiCol_Button));
-    if (ImGui::Button(Text::ImGuiDebug, ImVec2(itemWidth, 0)))
-        m_imguiDebug.Toggle();
-    if (!m_toggled)
-        persistentState.ImGuiDebugToggled = m_imguiDebug.IsEnabled();
-    ImGui::PopStyleColor();
-
-    ImGui::SameLine();
-
-    if (ImGui::Button(Text::ReloadAllMods, ImVec2(itemWidth, 0)))
-        m_vm.ReloadAllMods();
 }

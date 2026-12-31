@@ -3,7 +3,6 @@
 namespace Text
 {
 inline constexpr char ProductName[] = "Cyber Engine Tweaks";
-inline constexpr char MainWindow[] = "Cyber Engine Tweaks 简体中文版###Cyber Engine Tweaks";
 inline constexpr char OverlayBindNotification[] = "CET 界面快捷键：%s";
 
 inline constexpr char Console[] = "控制台###Console";
@@ -76,9 +75,25 @@ inline constexpr char HotkeysTooltip[] = "按下并松开所分配的按键组�
 inline constexpr char Inputs[] = "输入键";
 inline constexpr char InputsTooltip[] = "按下和松开按键时分别响应。每项只能绑定一个按键。";
 
+namespace Font
+{
+inline constexpr char Default[] = "默认（简体中文）";
+inline constexpr char Arabic[] = "阿拉伯语";
+inline constexpr char ChineseTraditional[] = "繁体中文（完整字形）";
+inline constexpr char ChineseSimplified[] = "简体中文（GB2312）";
+inline constexpr char Japanese[] = "日语";
+inline constexpr char Korean[] = "韩语";
+inline constexpr char Cyrillic[] = "西里尔字母";
+inline constexpr char Thai[] = "泰语";
+inline constexpr char Vietnamese[] = "越南语";
+} // namespace Font
+
 namespace SettingsPage
 {
 inline constexpr char Patches[] = "功能补丁###Patches";
+inline constexpr char Font[] = "字体###Font";
+inline constexpr char Language[] = "语言字形###Language";
+inline constexpr char LanguageTooltip[] = "选择用于渲染 CET 界面的字体和字符集。此选项只改变字体显示，不会切换界面语言。";
 inline constexpr char Development[] = "CET 开发设置###CET Development Settings";
 inline constexpr char DisableAsyncCompute[] = "禁用异步计算";
 inline constexpr char DisableAsyncComputeTooltip[] = "禁用异步计算；可能提升 Nvidia 10 系等较旧显卡的性能。重启游戏后生效。";
@@ -98,6 +113,12 @@ inline constexpr char DumpGameOptions[] = "导出游戏选项";
 inline constexpr char DumpGameOptionsTooltip[] = "将全部游戏选项写入 CET 主日志。重启游戏后生效。";
 inline constexpr char EnableJIT[] = "为 Lua 启用 JIT";
 inline constexpr char EnableJITTooltip[] = "启用 Lua 虚拟机的 JIT 编译器，可显著提高部分 Mod 的运行速度。如果遇到问题，可关闭此项进行排查。重启游戏后生效。";
+inline constexpr char EnableWindowDocking[] = "启用窗口停靠";
+inline constexpr char EnableWindowDockingTooltip[] = "允许窗口相互停靠，并停靠到屏幕边缘和中央。关闭后所有窗口只以浮动方式显示；已经停靠的窗口会全部恢复浮动，再次开启也不会恢复之前的停靠布局。";
+inline constexpr char EnableScreenDocking[] = "启用屏幕停靠";
+inline constexpr char EnableScreenDockingTooltip[] = "允许窗口停靠到屏幕边缘和中央，拖动窗口时会显示全屏停靠区域。关闭后窗口只能相互停靠，已停靠在屏幕上的窗口会恢复浮动。需要先启用“窗口停靠”。";
+inline constexpr char DockOnlyWhileHoldingShift[] = "仅在按住 Shift 时停靠";
+inline constexpr char DockOnlyWhileHoldingShiftTooltip[] = "拖动窗口时，只有按住 Shift 键才执行停靠，避免误停靠。需要先启用“窗口停靠”。";
 } // namespace SettingsPage
 
 namespace TweakDB

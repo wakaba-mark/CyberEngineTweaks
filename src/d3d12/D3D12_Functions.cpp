@@ -9,34 +9,6 @@
 #include <imgui_impl/win32.h>
 #include <window/window.h>
 
-namespace
-{
-const ImWchar* GetGlyphRangesGB2312(ImFontAtlas* apAtlas)
-{
-    static ImVector<ImWchar> ranges;
-    if (!ranges.empty())
-        return ranges.Data;
-
-    ImFontGlyphRangesBuilder builder;
-    builder.AddRanges(apAtlas->GetGlyphRangesChineseSimplifiedCommon());
-
-    constexpr UINT codePage = 936;
-    for (unsigned int lead = 0xA1; lead <= 0xF7; ++lead)
-    {
-        for (unsigned int trail = 0xA1; trail <= 0xFE; ++trail)
-        {
-            const char encoded[] = {static_cast<char>(lead), static_cast<char>(trail)};
-            wchar_t glyph = 0;
-            if (MultiByteToWideChar(codePage, MB_ERR_INVALID_CHARS, encoded, 2, &glyph, 1) == 1)
-                builder.AddChar(static_cast<ImWchar>(glyph));
-        }
-    }
-
-    builder.BuildRanges(&ranges);
-    return ranges.Data;
-}
-} // namespace
-
 bool D3D12::ResetState(const bool acDestroyContext)
 {
     if (m_initialized)
@@ -172,6 +144,7 @@ bool D3D12::Initialize()
 void D3D12::ReloadFonts()
 {
     std::lock_guard _(m_imguiLock);
+    m_reloadFonts = false;
 
     // TODO - scale also by DPI
     const auto [resx, resy] = m_outSize;
@@ -189,118 +162,87 @@ void D3D12::ReloadFonts()
         config.PixelSnapH = true;
     config.MergeMode = false;
 
-    // add default font
     const auto customFontPath = fontSettings.Path.empty() ? std::filesystem::path{} : GetAbsolutePath(UTF8ToUTF16(fontSettings.Path), m_paths.Fonts(), false);
-    auto cetFontPath = GetAbsolutePath(L"NotoSans-Regular.ttf", m_paths.Fonts(), false);
-    const auto* cpGlyphRanges = io.Fonts->GetGlyphRangesDefault();
-    if (customFontPath.empty())
+    auto addFont = [&](const std::filesystem::path& acFontPath, const ImWchar* acpGlyphRanges, const char* acpMissingLog, bool aAllowCustomFont)
     {
-        if (!fontSettings.Path.empty())
+        if (aAllowCustomFont && !customFontPath.empty())
+        {
+            io.Fonts->AddFontFromFileTTF(UTF16ToUTF8(customFontPath.native()).c_str(), config.SizePixels, &config, acpGlyphRanges);
+            return;
+        }
+
+        if (aAllowCustomFont && !fontSettings.Path.empty())
             Log::Warn("D3D12::ReloadFonts() - Custom font path is invalid! Using default CET font.");
 
-        if (cetFontPath.empty())
+        if (acFontPath.empty())
         {
-            Log::Warn("D3D12::ReloadFonts() - Missing default fonts!");
+            Log::Warn("{}", acpMissingLog);
             io.Fonts->AddFontDefault(&config);
         }
         else
-            io.Fonts->AddFontFromFileTTF(UTF16ToUTF8(cetFontPath.native()).c_str(), config.SizePixels, &config, cpGlyphRanges);
-    }
-    else
-        io.Fonts->AddFontFromFileTTF(UTF16ToUTF8(customFontPath.native()).c_str(), config.SizePixels, &config, cpGlyphRanges);
+            io.Fonts->AddFontFromFileTTF(UTF16ToUTF8(acFontPath.native()).c_str(), config.SizePixels, &config, acpGlyphRanges);
+    };
 
-    if (fontSettings.Language == "ChineseFull")
-    {
-        cetFontPath = GetAbsolutePath(m_paths.Fonts() / L"NotoSansTC-Regular.otf", m_paths.Fonts(), false);
-        cpGlyphRanges = io.Fonts->GetGlyphRangesChineseFull();
-    }
-    else if (fontSettings.Language == "ChineseSimplifiedCommon" || fontSettings.Language == "Default")
-    {
-        cetFontPath = GetAbsolutePath(m_paths.Fonts() / L"NotoSansSC-Regular.otf", m_paths.Fonts(), false);
-        cpGlyphRanges = GetGlyphRangesGB2312(io.Fonts);
-    }
-    else if (fontSettings.Language == "Japanese")
-    {
-        cetFontPath = GetAbsolutePath(m_paths.Fonts() / L"NotoSansJP-Regular.otf", m_paths.Fonts(), false);
-        cpGlyphRanges = io.Fonts->GetGlyphRangesJapanese();
-    }
-    else if (fontSettings.Language == "Korean")
-    {
-        cetFontPath = GetAbsolutePath(m_paths.Fonts() / L"NotoSansKR-Regular.otf", m_paths.Fonts(), false);
-        cpGlyphRanges = io.Fonts->GetGlyphRangesKorean();
-    }
-    else if (fontSettings.Language == "Cyrillic")
-    {
-        cetFontPath = GetAbsolutePath(m_paths.Fonts() / L"NotoSans-Regular.ttf", m_paths.Fonts(), false);
-        cpGlyphRanges = io.Fonts->GetGlyphRangesCyrillic();
-    }
-    else if (fontSettings.Language == "Thai")
-    {
-        cetFontPath = GetAbsolutePath(m_paths.Fonts() / L"NotoSansThai-Regular.ttf", m_paths.Fonts(), false);
-        cpGlyphRanges = io.Fonts->GetGlyphRangesThai();
-    }
-    else if (fontSettings.Language == "Vietnamese")
-    {
-        cetFontPath = GetAbsolutePath(m_paths.Fonts() / L"NotoSans-Regular.ttf", m_paths.Fonts(), false);
-        cpGlyphRanges = io.Fonts->GetGlyphRangesVietnamese();
-    }
-    else
-    {
-        switch (GetSystemDefaultLangID())
-        {
-        case MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL):
-            cetFontPath = GetAbsolutePath(L"NotoSansTC-Regular.otf", m_paths.Fonts(), false);
-            cpGlyphRanges = io.Fonts->GetGlyphRangesChineseFull();
-            break;
-
-        case MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED):
-            cetFontPath = GetAbsolutePath(m_paths.Fonts() / L"NotoSansSC-Regular.otf", m_paths.Fonts(), false);
-            cpGlyphRanges = GetGlyphRangesGB2312(io.Fonts);
-            break;
-
-        case MAKELANGID(LANG_JAPANESE, SUBLANG_DEFAULT):
-            cetFontPath = GetAbsolutePath(m_paths.Fonts() / L"NotoSansJP-Regular.otf", m_paths.Fonts(), false);
-            cpGlyphRanges = io.Fonts->GetGlyphRangesJapanese();
-            break;
-
-        case MAKELANGID(LANG_KOREAN, SUBLANG_DEFAULT):
-            cetFontPath = GetAbsolutePath(m_paths.Fonts() / L"NotoSansKR-Regular.otf", m_paths.Fonts(), false);
-            cpGlyphRanges = io.Fonts->GetGlyphRangesKorean();
-            break;
-
-        case MAKELANGID(LANG_BELARUSIAN, SUBLANG_DEFAULT):
-        case MAKELANGID(LANG_RUSSIAN, SUBLANG_DEFAULT):
-            cetFontPath = GetAbsolutePath(m_paths.Fonts() / L"NotoSans-Regular.ttf", m_paths.Fonts(), false);
-            cpGlyphRanges = io.Fonts->GetGlyphRangesCyrillic();
-            break;
-
-        case MAKELANGID(LANG_THAI, SUBLANG_DEFAULT):
-            cetFontPath = GetAbsolutePath(m_paths.Fonts() / L"NotoSansThai-Regular.ttf", m_paths.Fonts(), false);
-            cpGlyphRanges = io.Fonts->GetGlyphRangesThai();
-            break;
-
-        case MAKELANGID(LANG_VIETNAMESE, SUBLANG_DEFAULT):
-            cetFontPath = GetAbsolutePath(m_paths.Fonts() / L"NotoSans-Regular.ttf", m_paths.Fonts(), false);
-            cpGlyphRanges = io.Fonts->GetGlyphRangesVietnamese();
-            break;
-        }
-    }
+    // add default font
+    const auto defaultFontPath = GetAbsolutePath(L"NotoSans-Regular.ttf", m_paths.Fonts(), false);
+    addFont(defaultFontPath, io.Fonts->GetGlyphRangesDefault(), "D3D12::ReloadFonts() - Missing default fonts!", true);
 
     // Always merge language glyphs from the bundled language font so custom primary fonts can fall back to it.
+    const auto& languageInfo = FontSettings::ResolveLanguage(fontSettings.Language, GetSystemDefaultLangID());
+    const auto cetFontPath = GetAbsolutePath(m_paths.Fonts() / languageInfo.FontFile, m_paths.Fonts(), false);
+    const auto* cpGlyphRanges = languageInfo.GetGlyphRanges(*io.Fonts);
+
     config.MergeMode = true;
-    if (cetFontPath.empty())
-    {
-        Log::Warn("D3D12::ReloadFonts() - Missing fonts for extra language glyphs!");
-        io.Fonts->AddFontDefault(&config);
-    }
-    else
-        io.Fonts->AddFontFromFileTTF(UTF16ToUTF8(cetFontPath.native()).c_str(), config.SizePixels, &config, cpGlyphRanges);
+    addFont(cetFontPath, cpGlyphRanges, "D3D12::ReloadFonts() - Missing fonts for extra language glyphs!", false);
 
     // add icons from fontawesome4
     config.GlyphMinAdvanceX = config.SizePixels;
     static const ImWchar icon_ranges[] = {ICON_MIN_MD, ICON_MAX_MD, 0};
     auto cetIconPath = GetAbsolutePath(L"materialdesignicons.ttf", m_paths.Fonts(), false);
     io.Fonts->AddFontFromFileTTF(UTF16ToUTF8(cetIconPath.native()).c_str(), config.SizePixels, &config, icon_ranges);
+}
+
+void D3D12::RequestFontReload()
+{
+    m_reloadFonts = true;
+}
+
+bool D3D12::FlushCommandQueue()
+{
+    if (!m_pd3d12Device || !m_pCommandQueue)
+        return false;
+
+    Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+    if (FAILED(m_pd3d12Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))
+    {
+        Log::Warn("D3D12::FlushCommandQueue() - Failed to create fence.");
+        return false;
+    }
+
+    HANDLE event = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+    if (!event)
+    {
+        Log::Warn("D3D12::FlushCommandQueue() - Failed to create fence event.");
+        return false;
+    }
+
+    constexpr DWORD cFlushTimeoutMs = 2000;
+    bool flushed = false;
+    if (SUCCEEDED(m_pCommandQueue->Signal(fence.Get(), 1)) && SUCCEEDED(fence->SetEventOnCompletion(1, event)))
+    {
+        const DWORD waitResult = WaitForSingleObject(event, cFlushTimeoutMs);
+        if (waitResult == WAIT_OBJECT_0)
+            flushed = true;
+        else
+            Log::Warn("D3D12::FlushCommandQueue() - Timed out waiting {} ms for GPU command queue (result: {}).", cFlushTimeoutMs, waitResult);
+    }
+    else
+    {
+        Log::Warn("D3D12::FlushCommandQueue() - Failed to signal GPU command queue.");
+    }
+
+    CloseHandle(event);
+    return flushed;
 }
 
 bool D3D12::InitializeImGui(size_t aBuffersCounts)
@@ -332,8 +274,6 @@ bool D3D12::InitializeImGui(size_t aBuffersCounts)
 
     ImGui::GetStyle() = m_styleReference;
     ImGui::GetStyle().ScaleAllSizes(scaleFromReference);
-
-    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 
     if (!ImGui_ImplWin32_Init(m_window.GetWindow()))
     {
@@ -370,6 +310,15 @@ void D3D12::PrepareUpdate()
 
     std::lock_guard _(m_imguiLock);
 
+    // ImGui reads these in NewFrame, so they are applied before it
+    auto& io = ImGui::GetIO();
+    const auto& developer = m_options.Developer;
+    if (developer.EnableWindowDocking)
+        io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+    else
+        io.ConfigFlags &= ~ImGuiConfigFlags_DockingEnable;
+    io.ConfigDockingWithShift = developer.DockOnlyWithShift;
+
     ImGui_ImplWin32_NewFrame(m_outSize);
     ImGui::NewFrame();
 
@@ -402,6 +351,35 @@ void D3D12::Update()
     // swap staging ImGui buffer with render ImGui buffer
     {
         std::lock_guard _(m_imguiLock);
+        if (m_reloadFonts.exchange(false))
+        {
+            if (FlushCommandQueue())
+            {
+                m_fontReloadRetries = 0;
+                for (auto& drawData : m_imguiDrawDataBuffers)
+                {
+                    for (auto i = 0; i < drawData.CmdListsCount; ++i)
+                        IM_DELETE(drawData.CmdLists[i]);
+                    drawData.Clear();
+                }
+                ReloadFonts();
+                ImGui_ImplDX12_InvalidateDeviceObjects();
+            }
+            else
+            {
+                constexpr uint32_t cMaxFontReloadRetries = 3;
+                if (++m_fontReloadRetries <= cMaxFontReloadRetries)
+                {
+                    Log::Warn("D3D12::Update() - GPU command queue flush failed; retrying font reload ({}/{}).", m_fontReloadRetries, cMaxFontReloadRetries);
+                    m_reloadFonts = true;
+                }
+                else
+                {
+                    Log::Error("D3D12::Update() - GPU command queue flush failed after {} retries; aborting font reload.", cMaxFontReloadRetries);
+                    m_fontReloadRetries = 0;
+                }
+            }
+        }
         ImGui_ImplDX12_NewFrame(m_pCommandQueue.Get());
         if (m_imguiDrawDataBuffers[1].Valid)
         {

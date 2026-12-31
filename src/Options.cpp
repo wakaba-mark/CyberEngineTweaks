@@ -1,9 +1,38 @@
 #include <stdafx.h>
 
 #include "config/CETVersion.h"
+#include "Localization.h"
 #include "Paths.h"
 #include "Utils.h"
-#include "RED4ext/Api/Runtime.hpp"
+#include "RED4ext/Api/v1/Runtime.hpp"
+
+namespace
+{
+const ImWchar* GetGlyphRangesGB2312(ImFontAtlas& aAtlas)
+{
+    static ImVector<ImWchar> ranges;
+    if (!ranges.empty())
+        return ranges.Data;
+
+    ImFontGlyphRangesBuilder builder;
+    builder.AddRanges(aAtlas.GetGlyphRangesChineseSimplifiedCommon());
+
+    constexpr UINT codePage = 936;
+    for (unsigned int lead = 0xA1; lead <= 0xF7; ++lead)
+    {
+        for (unsigned int trail = 0xA1; trail <= 0xFE; ++trail)
+        {
+            const char encoded[] = {static_cast<char>(lead), static_cast<char>(trail)};
+            wchar_t glyph = 0;
+            if (MultiByteToWideChar(codePage, MB_ERR_INVALID_CHARS, encoded, 2, &glyph, 1) == 1)
+                builder.AddChar(static_cast<ImWchar>(glyph));
+        }
+    }
+
+    builder.BuildRanges(&ranges);
+    return ranges.Data;
+}
+} // namespace
 
 void PatchesSettings::Load(const nlohmann::json& aConfig)
 {
@@ -47,6 +76,79 @@ void FontSettings::ResetToDefaults()
     *this = {};
 }
 
+std::span<const FontLanguageInfo> FontSettings::GetSupportedLanguages() noexcept
+{
+    static constexpr ImWchar s_cArabicGlyphRanges[] = {
+        0x0020, 0x00FF, 0x0600, 0x06FF, 0x0750, 0x077F, 0x08A0, 0x08FF, 0xFB50, 0xFDFF, 0xFE70, 0xFEFF, 0,
+    };
+
+    static constexpr FontLanguageInfo s_cLanguages[] = {
+        {"Default", Text::Font::Default, L"NotoSansSC-Regular.otf", [](ImFontAtlas& aAtlas) { return GetGlyphRangesGB2312(aAtlas); }},
+        {"Arabic",
+         Text::Font::Arabic,
+         L"NotoSansArabic-Regular.ttf",
+         [](ImFontAtlas&) -> const ImWchar* { return s_cArabicGlyphRanges; },
+         {MAKELANGID(LANG_ARABIC, SUBLANG_DEFAULT)}},
+        {"ChineseFull",
+         Text::Font::ChineseTraditional,
+         L"NotoSansTC-Regular.otf",
+         [](ImFontAtlas& aAtlas) { return aAtlas.GetGlyphRangesChineseFull(); },
+         {MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL)}},
+        {"ChineseSimplifiedCommon",
+         Text::Font::ChineseSimplified,
+         L"NotoSansSC-Regular.otf",
+         [](ImFontAtlas& aAtlas) { return GetGlyphRangesGB2312(aAtlas); },
+         {MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED)}},
+        {"Japanese",
+         Text::Font::Japanese,
+         L"NotoSansJP-Regular.otf",
+         [](ImFontAtlas& aAtlas) { return aAtlas.GetGlyphRangesJapanese(); },
+         {MAKELANGID(LANG_JAPANESE, SUBLANG_DEFAULT)}},
+        {"Korean",
+         Text::Font::Korean,
+         L"NotoSansKR-Regular.otf",
+         [](ImFontAtlas& aAtlas) { return aAtlas.GetGlyphRangesKorean(); },
+         {MAKELANGID(LANG_KOREAN, SUBLANG_DEFAULT)}},
+        {"Cyrillic",
+         Text::Font::Cyrillic,
+         L"NotoSans-Regular.ttf",
+         [](ImFontAtlas& aAtlas) { return aAtlas.GetGlyphRangesCyrillic(); },
+         {MAKELANGID(LANG_BELARUSIAN, SUBLANG_DEFAULT), MAKELANGID(LANG_RUSSIAN, SUBLANG_DEFAULT)}},
+        {"Thai",
+         Text::Font::Thai,
+         L"NotoSansThai-Regular.ttf",
+         [](ImFontAtlas& aAtlas) { return aAtlas.GetGlyphRangesThai(); },
+         {MAKELANGID(LANG_THAI, SUBLANG_DEFAULT)}},
+        {"Vietnamese",
+         Text::Font::Vietnamese,
+         L"NotoSans-Regular.ttf",
+         [](ImFontAtlas& aAtlas) { return aAtlas.GetGlyphRangesVietnamese(); },
+         {MAKELANGID(LANG_VIETNAMESE, SUBLANG_DEFAULT)}},
+    };
+    return s_cLanguages;
+}
+
+const FontLanguageInfo* FontSettings::FindLanguage(std::string_view aLanguage) noexcept
+{
+    for (const auto& language : GetSupportedLanguages())
+    {
+        if (language.Key == aLanguage)
+            return &language;
+    }
+    return nullptr;
+}
+
+const FontLanguageInfo& FontSettings::ResolveLanguage(std::string_view aLanguage, LANGID aSystemLangId)
+{
+    (void)aSystemLangId;
+
+    if (const auto* pLanguage = FindLanguage(aLanguage))
+        return *pLanguage;
+
+    Log::Warn("FontSettings::ResolveLanguage() - Unknown font language '{}', falling back to Simplified Chinese.", aLanguage);
+    return *FindLanguage("ChineseSimplifiedCommon");
+}
+
 void DeveloperSettings::Load(const nlohmann::json& aConfig)
 {
     RemoveDeadBindings = aConfig.value("remove_dead_bindings", RemoveDeadBindings);
@@ -55,6 +157,9 @@ void DeveloperSettings::Load(const nlohmann::json& aConfig)
     MaxLinesConsoleHistory = aConfig.value("max_lines_console_history", MaxLinesConsoleHistory);
     PersistentConsole = aConfig.value("persistent_console", PersistentConsole);
     EnableJIT = aConfig.value("enable_jit", EnableJIT);
+    EnableWindowDocking = aConfig.value("enable_window_docking", EnableWindowDocking);
+    EnableScreenDocking = aConfig.value("enable_screen_docking", EnableScreenDocking);
+    DockOnlyWithShift = aConfig.value("dock_only_with_shift", DockOnlyWithShift);
 
     // set global "Enable ImGui Assertions"
     g_ImGuiAssertionsEnabled = EnableImGuiAssertions;
@@ -66,7 +171,8 @@ nlohmann::json DeveloperSettings::Save() const
     g_ImGuiAssertionsEnabled = EnableImGuiAssertions;
 
     return {{"remove_dead_bindings", RemoveDeadBindings},          {"enable_imgui_assertions", EnableImGuiAssertions}, {"dump_game_options", DumpGameOptions},
-            {"max_lines_console_history", MaxLinesConsoleHistory}, {"persistent_console", PersistentConsole},          {"enable_jit", EnableJIT}};
+            {"max_lines_console_history", MaxLinesConsoleHistory}, {"persistent_console", PersistentConsole},          {"enable_jit", EnableJIT},
+            {"enable_window_docking", EnableWindowDocking},        {"enable_screen_docking", EnableScreenDocking}, {"dock_only_with_shift", DockOnlyWithShift}};
 }
 
 void DeveloperSettings::ResetToDefaults()
@@ -184,7 +290,7 @@ Options::Options(Paths& aPaths)
         Log::Info("Cyber Engine Tweaks path: \"{}\"", UTF16ToUTF8(aPaths.CETRoot().native()));
         Log::Info("Lua scripts search path: \"{}\"", UTF16ToUTF8(aPaths.ModsRoot().native()));
 
-        if (GameImage.FileVersion != RED4EXT_RUNTIME_LATEST)
+        if (!Image::IsVettedBuild(GameImage.FileVersion))
         {
             const auto [smajor, sminor] = Image::GetSupportedVersion();
             Log::Error("Unsupported game version! Only {}.{:02d} is supported.", smajor, sminor);
